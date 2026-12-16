@@ -46,7 +46,10 @@ button.danger { background: var(--red2); border-color: var(--red); }
 .tabs a:hover { background: #141417; }
 .tabs a.active { border-bottom-color: var(--blue); color: #fff; }
 .status { color: var(--dim); font-size: 10px; display: flex; gap: 8px;
-  align-items: center; }
+  align-items: center; justify-content: flex-end; width: 330px; flex: none; }
+.status #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; flex: 1; text-align: right; }
+.status button { flex: none; }
 .status .dot { width: 7px; height: 7px; border-radius: 50%; background: #444; }
 .status .dot.busy { background: var(--gold); animation: pulse 1s infinite; }
 .status .dot.ok { background: #3ab85c; }
@@ -174,6 +177,22 @@ table.t { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-
   border: 1px solid #0a0a0b; padding: 0; }
 .heat th { background: transparent; color: #fff; cursor: default; font-size: 10px; }
 .heat th.rowh { text-align: right; padding-right: 6px; }
+/* long names stand on their end, so the columns stay narrow */
+.heat thead th.vh { writing-mode: vertical-rl; transform: rotate(180deg); height: 160px;
+  max-width: 40px; text-align: left; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; vertical-align: bottom; }
+/* fixed income */
+.fisum { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.fisum th { text-align: right; background: #1d3b5e; padding: 3px 6px; font-weight: 600; }
+.fisum td { padding: 2px 6px; border-bottom: 1px solid #1d1d21; }
+.fisum td.k { background: #141419; } .fisum td.k.sub { color: var(--dim); padding-left: 16px; }
+.fisum td.k.keyc { background: var(--blue); }
+.fisum td.v { text-align: right; background: #172a44; }
+.fisum td.v.dl { background: #2b2a30; } .fisum td.v.hl { background: var(--blue); color: #fff; }
+.stack { display: flex; flex-direction: column; gap: 4px; }
+.dpanel { flex: none; } .dpanel .body { flex: none; }
+.dtab td { min-width: 40px; padding: 0 3px; } .dtab td.tot { background: #2a2a30; font-weight: 600; }
+.dtab td.delta { background: #5a5242; } .dtab th { padding: 2px 4px; }
 .cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; height: 100%; }
 .card { background: var(--panel); border: 1px solid #1c1c20; padding: 8px 10px; }
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 3px 8px; }

@@ -164,6 +164,32 @@ class SnowflakeSource:
               ON r.model_name = m.model_name
             ORDER BY m.model_name""")
 
+    # ---- the fixed income model, see fi_source.py
+
+    def fi_latest(self):
+        """Returns the latest date of the fixed income model, ISO string"""
+
+        import fi_source
+        return fi_source.latest_date(self)
+
+    def fi_static(self, business_date):
+        """Returns dict of DataFrames: factors, cov and universe"""
+
+        import fi_source
+        return fi_source.static(self, business_date)
+
+    def fi_exposures(self, business_date, ids):
+        """Returns DataFrame of the factor exposures of the instruments"""
+
+        import fi_source
+        return fi_source.exposures(self, business_date, ids)
+
+    def fi_specific(self, business_date, ids):
+        """Returns DataFrame of the specific covariance of the instruments"""
+
+        import fi_source
+        return fi_source.specific(self, business_date, ids)
+
     # ---- one model on one date
 
     def static(self, model, business_date):

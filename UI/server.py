@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 import engine as eng  # noqa: E402
+import fi  # noqa: E402
 from engine import clean  # noqa: E402
 
 STATIC = os.path.join(HERE, 'static')
@@ -57,6 +58,19 @@ class Range(Portfolio):
     name: Optional[str] = None
 
 
+class FiHolding(BaseModel):
+    isin: Optional[str] = None
+    instrument_id: Optional[str] = None
+    value: Optional[float] = 0.0
+    bench: Optional[float] = 0.0
+
+
+class FiBook(BaseModel):
+    date: str
+    holdings: List[FiHolding]
+    basis: str = 'active'
+
+
 def create_app(engine):
     """
     Returns the FastAPI app of a terminal
@@ -74,6 +88,18 @@ def create_app(engine):
             close()
 
     app = FastAPI(title='AX Risk Terminal', lifespan=lifespan)
+
+    @app.middleware('http')
+    async def no_stale_pages(request, call_next):
+        """Makes the browser re-check the page, scripts and styles on every
+        load (a 304 when unchanged), so it never runs an old version"""
+
+        response = await call_next(request)
+        path = request.url.path
+        if path == '/' or path.startswith('/static/'):
+            response.headers['Cache-Control'] = 'no-cache'
+
+        return response
 
     def analysis(req):
         """Returns (Analysis, unresolved, info) for a request's holdings"""
@@ -184,6 +210,62 @@ def create_app(engine):
     @app.get('/api/cache')
     def cache_stats():
         return engine.cache.stats()
+
+    # ---- factor covariance, equity and fixed income models
+
+    @app.get('/api/factor_matrix')
+    def factor_matrix(model: str, date: str):
+        try:
+            value, info = engine.factor_matrix(model, date)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+        return {'data': value, 'info': info}
+
+    # ---- the fixed income model
+
+    def fi_analysis(req):
+        holdings = [h.model_dump() for h in req.holdings]
+        try:
+            return engine.fi_analysis(req.date, holdings, req.basis)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    def fi_derived(kind, req, compute):
+        result, info = fi_analysis(req)
+        value, derived_info = engine.derived(
+            kind, info, (), lambda: compute(result))
+
+        return {'data': clean(value), 'info': derived_info,
+                'cache': engine.cache.stats()}
+
+    @app.post('/api/fi/analyze')
+    def fi_analyze(req: FiBook):
+        result, info = fi_analysis(req)
+        info = {k: v for k, v in info.items() if k != 'key'}
+
+        return clean({**result.data, 'info': info,
+                      'cache': engine.cache.stats()})
+
+    @app.post('/api/fi/correlation')
+    def fi_correlation(req: FiBook):
+        return fi_derived('fi_correlation', req, fi.correlation)
+
+    @app.post('/api/fi/durations')
+    def fi_durations(req: FiBook):
+        return fi_derived('fi_durations', req, fi.duration_tables)
+
+    @app.get('/api/fi/demo')
+    def fi_demo(date: str):
+        data, _ = engine.fi_data(date)
+        value, info = engine.cache.get(
+            'history', ('fi_demo', date), lambda: fi.demo_holdings(data))
+
+        return {'holdings': clean(value), 'info': info}
+
+    @app.get('/api/fi/search')
+    def fi_search(date: str, q: str):
+        return engine.fi_data(date)[0].search(q)
 
     @app.post('/api/cache/clear')
     def cache_clear():

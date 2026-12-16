@@ -277,5 +277,145 @@ const Charts = (() => {
     return { destroy() { observer.disconnect(); } };
   }
 
-  return { line, scatter, PALETTE };
+  /* A square matrix as a picture, for many more factors than a table can
+     show. o: {labels, groups (the group of each label, consecutive labels
+     of a group are drawn together), cov (Float32Array n*n), kind: 'corr' or
+     'cov', fmtCov (value -> text)}. Colour is the correlation for 'corr';
+     for 'cov' it follows the covariance itself, so the large ones stand out.
+     Hovering tells the pair and both numbers. */
+  function heatmap(host, o) {
+    const n = o.labels.length, cov = o.cov;
+    const labelled = n <= 80;
+    const m = labelled ? { l: 190, t: 150 } : { l: 125, t: 125 };
+    const band = 12;
+    host.innerHTML = '';
+    // the scrollbars take a fixed place, so showing one cannot change the
+    // size the picture is fitted to and make it jump
+    host.style.scrollbarGutter = 'stable';
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative';
+    const canvas = document.createElement('canvas');
+    const tip = document.createElement('div');
+    tip.className = 'tip';
+    wrap.appendChild(canvas); host.appendChild(wrap); host.appendChild(tip);
+
+    const sd = new Float64Array(n);
+    for (let i = 0; i < n; i++) sd[i] = Math.sqrt(Math.max(cov[i * n + i], 1e-30));
+    const corr = (i, j) => cov[i * n + j] / (sd[i] * sd[j]);
+    // the scale of the covariance colours is the 99.5th percentile, so that a few
+    //     very large pairs do not turn all the others black
+    let big = 1e-30;
+    if (o.kind === 'cov') {
+      const abs = Float32Array.from(cov, Math.abs).sort();
+      big = Math.max(abs[Math.floor(abs.length * 0.995)], 1e-30);
+    }
+    const color = (i, j) => {
+      let v, t;
+      if (o.kind === 'cov') { v = cov[i * n + j]; t = Math.pow(Math.abs(v) / big, 0.35); }
+      else { v = corr(i, j); t = Math.abs(v); }
+      t = Math.min(1, t);
+      return v >= 0 ? [31, 138, 60, 0.08 + 0.92 * t] : [176, 42, 42, 0.08 + 0.92 * t];
+    };
+
+    const groups = [];
+    (o.groups || []).forEach((g, i) => {
+      if (!groups.length || groups[groups.length - 1].name !== g)
+        groups.push({ name: g, from: i, to: i + 1 });
+      else groups[groups.length - 1].to = i + 1;
+    });
+    const hue = i => `hsl(${(i * 53) % 360},35%,32%)`;
+
+    let cell = 1, size = 0;
+    function draw() {
+      const minCell = labelled ? 14 : n <= 250 ? 5 : 2;
+      const availW = host.clientWidth - m.l - band - 4, availH = host.clientHeight - m.t - band - 4;
+      cell = Math.max(minCell, Math.floor(Math.min(availW, availH) / n * 100) / 100);
+      size = cell * n;
+      const W = Math.ceil(m.l + band + size + 6), H = Math.ceil(m.t + band + size + 6);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = W * dpr; canvas.height = H * dpr;
+      canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+      wrap.style.width = W + 'px'; wrap.style.height = H + 'px';
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      // the matrix, one pixel per pair, stretched
+      const img = document.createElement('canvas'); img.width = img.height = n;
+      const ictx = img.getContext('2d'), data = ictx.createImageData(n, n);
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const [r, g, b, a] = i === j ? [0, 0, 0, 1] : color(i, j), k = (i * n + j) * 4;
+        // over the dark panel
+        data.data[k] = r * a + 14 * (1 - a); data.data[k + 1] = g * a + 14 * (1 - a);
+        data.data[k + 2] = b * a + 16 * (1 - a); data.data[k + 3] = 255;
+      }
+      ictx.putImageData(data, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      const x0 = m.l + band, y0 = m.t + band;
+      ctx.drawImage(img, x0, y0, size, size);
+
+      ctx.font = '10px "Segoe UI", Arial'; ctx.textBaseline = 'middle';
+      groups.forEach((g, k) => {
+        ctx.fillStyle = hue(k);
+        ctx.fillRect(m.l, y0 + g.from * cell, band - 1, (g.to - g.from) * cell);
+        ctx.fillRect(x0 + g.from * cell, m.t, (g.to - g.from) * cell, band - 1);
+        ctx.strokeStyle = '#000'; ctx.lineWidth = 0.6;
+        ctx.strokeRect(x0 + g.from * cell, y0 + g.from * cell, (g.to - g.from) * cell, (g.to - g.from) * cell);
+        const len = (g.to - g.from) * cell;
+        if (!labelled && len >= 11) {
+          // names at the left of the left band and above the top band, rotated
+          ctx.fillStyle = '#d6d6da';
+          ctx.textAlign = 'right'; ctx.fillText(g.name, m.l - 4, y0 + g.from * cell + len / 2);
+          ctx.save(); ctx.translate(x0 + g.from * cell + len / 2, m.t - 4); ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = 'left'; ctx.fillText(g.name, 0, 0); ctx.restore();
+        }
+      });
+      if (labelled) {
+        ctx.fillStyle = '#e6e6e6';
+        o.labels.forEach((l, i) => {
+          const text = l.length > 28 ? l.slice(0, 27) + '…' : l;
+          ctx.textAlign = 'right'; ctx.fillText(text, m.l - 3, y0 + (i + 0.5) * cell);
+          ctx.save(); ctx.translate(x0 + (i + 0.5) * cell, m.t - 3); ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = 'left'; ctx.fillText(text, 0, 0); ctx.restore();
+        });
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '9px "Segoe UI", Arial';
+        if (cell >= 22) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j)
+          ctx.fillText((o.kind === 'cov' ? (o.fmtCov || (v => v.toFixed(1)))(cov[i * n + j]) : corr(i, j).toFixed(2)),
+            x0 + (j + 0.5) * cell, y0 + (i + 0.5) * cell);
+      }
+    }
+
+    const at = e => {
+      const r = canvas.getBoundingClientRect();
+      const j = Math.floor((e.clientX - r.left - m.l - band) / cell);
+      const i = Math.floor((e.clientY - r.top - m.t - band) / cell);
+      return i >= 0 && j >= 0 && i < n && j < n ? [i, j, e.clientX - r.left, e.clientY - r.top] : null;
+    };
+    canvas.addEventListener('mousemove', e => {
+      const p = at(e);
+      if (!p) { tip.style.display = 'none'; return; }
+      const [i, j, x, y] = p, f = o.fmtCov || (v => v.toFixed(2));
+      tip.innerHTML = `<b>${o.labels[i]}</b><br>${o.labels[j]}<br>` +
+        `Correlation ${corr(i, j).toFixed(3)}<br>Covariance ${f(cov[i * n + j])}` +
+        (o.groups ? `<br><span style="color:#8a8a92">${o.groups[i]} / ${o.groups[j]}</span>` : '');
+      // the tip lives in the scrolled host, so it is placed in its own coordinates
+      const hr = host.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+      const px = cr.left - hr.left + host.scrollLeft + x, py = cr.top - hr.top + host.scrollTop + y;
+      tip.style.display = 'block';
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      const vx = host.scrollLeft, vy = host.scrollTop, vw = host.clientWidth, vh = host.clientHeight;
+      let left = px + 12;
+      if (left + w > vx + vw) left = px - w - 12;
+      tip.style.left = Math.max(vx, Math.min(left, vx + vw - w)) + 'px';
+      tip.style.top = Math.max(vy, Math.min(py - 20, vy + vh - h)) + 'px';
+    });
+    canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    const observer = new ResizeObserver(() => draw());
+    observer.observe(host);
+    draw();
+
+    return { destroy() { observer.disconnect(); } };
+  }
+
+  return { line, scatter, heatmap, PALETTE };
 })();

@@ -38,7 +38,62 @@ The role needs SELECT on `FOREMART_PROD.EQUITY_RISK_MODELS_DATA` and
 | Factor research | Factor returns over 1 day to 1 year, volatility, cumulative returns and the factor correlation | Factor returns and the covariance |
 
 The time machine sets the model date. The model list is every equity model
-with data, with the latest date that passed the data quality checks.
+with data, with the latest date that passed the data quality checks, and the
+fixed income model AXGFIM CORE_V1.
+
+### Correlation and covariance
+
+The Correlation tab has two switches. *Investments* (risk entities in the fixed
+income model) or *Factors*, and *Correlation* or *Covariance*. The investments
+view is the predicted correlation of the largest positions; the factors view is
+the model's full factor correlation, as a picture with the factor types as
+bands, filtered to the factors the book holds, all factors or one type. Hover a
+cell for the pair, its correlation and covariance. Covariances are annualized
+percent squared.
+
+## Fixed income: AXGFIM CORE_V1
+
+Choosing `AXGFIM-CORE_V1` in the model list switches the terminal to the Axioma
+Global Fixed Income Model, read from `FOREMART_PROD.FI_RISK_MODELS` (the role
+needs SELECT on its views). The book is a portfolio and a benchmark side by
+side, in market value, and the risk is shown **active** (portfolio less
+benchmark) or **absolute**.
+
+| Area | What it shows |
+| --- | --- |
+| Positions | Risk entities that open into their bonds: portfolio, benchmark and active weight, OAD, OASD, OAS, and each one's share of total, factor and specific variance. Group by risk entity, currency, rating, sector, asset category or country |
+| Summary | Portfolio, benchmark and active: risk, factor and specific risk, shares of variance, duration (OAD), spread duration (OASD), DTS, OAS and yield |
+| Risk decomposition | Variance by factor type, or the specific risk of each risk entity |
+| Factor drill down | Exposure, volatility and variance share of the factors, by type |
+| Visualize | Risk entities on any two metrics sized by a third |
+| Correlation | As above, of the risk entities rather than the bonds |
+| Fixed Income | Hedge level of the portfolio against the benchmark by currency and 1 year duration bucket, for the option adjusted duration and for the option adjusted spread duration: portfolio, benchmark, active and match (portfolio divided by benchmark), as contribution to duration or as weight |
+
+**Specific risk is per risk entity.** The model's specific covariance is non
+zero only between bonds of one risk entity, so the bonds of an entity share one
+specific risk and it cannot be split fairly among them. It is shown on the
+entity (and on any group of entities), never on a bond. Bonds without a risk
+entity (cash, futures, municipals) each stand alone. The correlation view is
+of risk entities too: an entity is its bonds held in the proportion of the
+book's weights.
+
+The maths is the model's: `variance = x'Fx + n'Sn` with `x` the sum of notional
+times the bond's exposures. Exposures are scaled by the present value of one
+unit of notional, so notional is the market value weight divided by PV. The
+model's views carry no exchange rates, so a bond's market value is its own
+currency's, and the currency factors carry the FX risk. The covariance is
+annualized (the day count that annualizes it is not published), so only
+annual risks are shown.
+
+Holdings: upload a CSV with an `ISIN` (or `INSTRUMENT_ID`) column and
+`PORTFOLIO_MM` and `BENCHMARK_MM` in $M (or `PORTFOLIO` and `BENCHMARK` in
+USD), or Quick Add lines of `ISIN, portfolio $M, benchmark $M`. *Load Demo Book*
+builds a sample portfolio and benchmark from the bonds in the model, so there is
+something to look at; they are not real holdings. The first load of the model
+reads 920 factors and about 86,000 bonds and takes up to a minute, a new bond
+set fetches its exposures and specific covariance, then results stay in memory.
+Performance history, stress tests, single stocks and factor research are not
+built for fixed income yet.
 
 ### Not in it
 
@@ -113,10 +168,12 @@ month of performance history about 10 s.
 
 - [server.py](server.py): the web server and its JSON endpoints
 - [engine.py](engine.py): the analytics, built on `axsf_analytics`
+- [fi.py](fi.py), [fi_source.py](fi_source.py): the fixed income model's analytics and queries
 - [source.py](source.py): the Snowflake queries
 - [cache.py](cache.py): the in-memory session cache
 - [scenarios.py](scenarios.py): the stress scenarios
 - [static/](static): the page, its styles and its charts, with no libraries
+  ([fi.js](static/fi.js) is the fixed income part)
 
 ## Tests
 
@@ -128,4 +185,9 @@ check its risk, factor loadings and marginal contributions against the APO
 results, that the shares add up, and how the cache behaves: a repeat is served
 from memory, a changed portfolio fetches only new exposures, concurrent
 requests share one calculation, the least recently used entries are dropped
-and clearing frees everything.
+and clearing frees everything. `test_fi.py` checks the fixed income model on a
+small synthetic one: the variance against a dense calculation, that
+contributions add up, that specific risk adds up over risk entities, that
+active risk is zero when the portfolio is the benchmark, the duration tables
+and the correlation. There is no reference result from the provider for it
+yet, so these do not confirm the model's scale or horizon.

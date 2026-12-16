@@ -35,6 +35,7 @@ from axsf_analytics import axsf_analytics as axsf  # noqa: E402
 
 from cache import SessionCache  # noqa: E402
 from scenarios import SCENARIOS  # noqa: E402
+import fi  # noqa: E402
 
 TRADING_DAYS = 252
 # one sided 95% normal quantile, for the parametric value at risk
@@ -510,14 +511,43 @@ def correlation(model_data, analysis, limit=MAX_CORRELATION):
     rows.sort(key=lambda r: (r['side'] != 'Long', -abs(r['value'])))
     ids = [r['axiomaid'] for r in rows]
 
-    corr, _ = axsf.get_asset_correlation_matrix(
+    corr, risk = axsf.get_asset_correlation_matrix(
         inner['exp'], model_data.cov, inner['rsk'], inner['pairs'], ids)
     matrix = corr.loc[ids, ids].to_numpy()
+    vol = np.asarray(risk.loc[ids] if hasattr(risk, 'loc') else risk,
+                     dtype=float).reshape(-1)
 
     return clean({'tickers': [r['ticker'] for r in rows],
                   'sides': [r['side'] for r in rows],
                   'matrix': np.round(matrix, 3),
+                  # annualized percent squared, from the correlation and the
+                  #     total risk of each asset
+                  'cov': matrix * np.outer(vol, vol), 'risk': vol,
                   'shown': len(rows), 'total': len(inner['rows'])})
+
+
+def factor_matrix(model_data):
+    """
+    Returns dict of the model's factor covariance for the screen (see
+        fi.factor_matrix), annualized percent squared, factors by type
+
+    :param model_data: ModelData
+    """
+
+    import fi
+
+    names = model_data.factor_names
+    index = {n: i for i, n in enumerate(names)}
+    matrix = np.zeros((len(names), len(names)))
+    cov = model_data.cov
+    rows = cov['FACTOR_NAME'].map(index)
+    cols = cov['KEY'].map(index)
+    ok = rows.notna() & cols.notna()
+    matrix[rows[ok].astype(int), cols[ok].astype(int)] = cov.loc[ok, 'VALUE']
+    types = [TYPE_LABELS.get(model_data.factor_type.get(n), 'Other')
+             for n in names]
+
+    return fi.factor_matrix(names, types, (matrix + matrix.T) / 2)
 
 
 # ---- history
@@ -839,18 +869,79 @@ class Engine:
 
         frame, info = self.cache.get('history', ('models',),
                                      self.source.models)
-        return clean([{'model': r.MODEL_NAME, 'family': r.FAMILY_MODEL_NAME,
-                       'description': r.MODEL_DESCRIPTION,
-                       'numeraire': r.NUMERAIRE,
-                       'latest': r.LATEST_DATE}
-                      for r in frame.itertuples()])
+        out = clean([{'model': r.MODEL_NAME, 'family': r.FAMILY_MODEL_NAME,
+                      'description': r.MODEL_DESCRIPTION,
+                      'numeraire': r.NUMERAIRE, 'kind': 'equity',
+                      'latest': r.LATEST_DATE}
+                     for r in frame.itertuples()])
+
+        # the fixed income model, when the source has it
+        if hasattr(self.source, 'fi_latest'):
+            try:
+                latest, _ = self.cache.get('history', ('fi_latest',),
+                                           self.source.fi_latest)
+                out.append({'model': fi.FI_MODEL, 'family': 'AXGFIM',
+                            'description':
+                            'Axioma Global Fixed Income Model',
+                            'numeraire': 'USD', 'kind': 'fi',
+                            'latest': latest})
+            except Exception as error:
+                print('Fixed income model not available: %s' % error,
+                      flush=True)
+
+        return out
 
     def model_data(self, model, business_date):
         """Returns (ModelData, info) for a model and date, loading it once"""
 
+        if model == fi.FI_MODEL:
+            return self.fi_data(business_date)
+
         return self.cache.get(
             'model', (model, business_date),
             lambda: ModelData(self.source, model, business_date))
+
+    # ---- the fixed income model
+
+    def fi_data(self, business_date):
+        """Returns (FiData, info) for a date, loading it once"""
+
+        return self.cache.get(
+            'model', (fi.FI_MODEL, business_date),
+            lambda: fi.FiData(self.source, business_date))
+
+    def fi_analysis(self, business_date, holdings, risk_basis='active'):
+        """
+        Returns (FiAnalysis, info) for holdings given as dicts of isin or
+            instrument_id, value and bench (market values in USD)
+        """
+
+        data, load = self.fi_data(business_date)
+        key = (fi.FI_MODEL, business_date, risk_basis, tuple(sorted(
+            (str(h.get('instrument_id') or h.get('isin') or ''),
+             round(float(h.get('value') or 0), 2),
+             round(float(h.get('bench') or 0), 2)) for h in holdings)))
+        result, info = self.cache.get(
+            'analysis', key,
+            lambda: fi.analyze(data, holdings, risk_basis))
+        info = {**info, 'model_loaded': not load['cached'],
+                'model_seconds': load['seconds'], 'key': key}
+
+        return result, info
+
+    def factor_matrix(self, model, business_date):
+        """Returns (dict, info) of the factor covariance of a model"""
+
+        def compute():
+            if model == fi.FI_MODEL:
+                data, _ = self.fi_data(business_date)
+                return fi.factor_matrix(
+                    data.names, [fi.TYPE_LABELS.get(t, t) for t in data.types],
+                    data.cov * fi.PERCENT_SQUARED)
+            return factor_matrix(self.model_data(model, business_date)[0])
+
+        return self.cache.get('history', ('factor_matrix', model,
+                                          business_date), compute)
 
     def analysis(self, model, business_date, raw, basis='gross', aum=None,
                  country='US'):

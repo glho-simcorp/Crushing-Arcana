@@ -83,11 +83,18 @@ const S = {
   xy: { x: 'pct_idio_var', y: 'pct_gross', size: 'value' },
   stress: null, stressSel: null, stressAssets: null, stressTab: 'decomp',
   corr: null, stock: null, stockTicker: '', stockFactor: null,
-  fac: null, facSel: null, busy: 0, token: 0, charts: [], custom: null
+  fac: null, facSel: null, busy: 0, token: 0, charts: [], custom: null,
+  cview: 'assets', ckind: 'corr', cfilter: 'held', fm: null,
+  fi: { book: saved.fiBook || [], basis: saved.fiBasis || 'active',
+    group: saved.fiGroup === undefined ? 'entity' : saved.fiGroup, open: {}, sort: null,
+    data: null, corr: null, dur: null, risk: 'type', durMode: 'pf',
+    xy: { x: 'pct_specific_var', y: 'pct_factor_var', size: 'act' } }
 };
 const persist = () => sessionStorage.setItem('ax_terminal', JSON.stringify({
   model: S.model, date: S.date, book: S.book, basis: S.basis, aum: S.aum,
-  groupBy: S.groupBy, metrics: S.metrics }));
+  groupBy: S.groupBy, metrics: S.metrics, fiBook: S.fi.book, fiBasis: S.fi.basis,
+  fiGroup: S.fi.group }));
+const isFi = () => { const m = S.models.find(x => x.model === S.model); return !!m && m.kind === 'fi'; };
 
 /* ---------- server calls */
 function setStatus(kind, text) {
@@ -129,10 +136,11 @@ const payload = book => ({
 
 /* ---------- loading */
 let refreshTimer = null;
-function schedule() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 250); }
+function schedule(ms = 250) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, ms); }
 
 async function refresh() {
   persist();
+  if (isFi()) return FI.refresh();
   const token = ++S.token;
   if (!S.date || !S.book.length) {
     S.data = S.oldData = null; S.perf = S.stress = S.corr = null; render(); return;
@@ -155,6 +163,7 @@ async function refresh() {
 }
 
 function loadSecondary() {
+  if (isFi()) return FI.secondary();
   if (S.view !== 'portfolio') return;
   if (S.sub === 'portfolio' && !S.perf) loadPerf();
   if (S.sub === 'stress' && !S.stress) loadStress();
@@ -260,6 +269,7 @@ function shiftYears(iso, years) {
 
 /* ---------- toolbar and navigation */
 function renderToolbar() {
+  if (isFi()) return FI.toolbar($('#toolbar'));
   const tb = $('#toolbar');
   tb.innerHTML = `
     <button class="book" id="b-book">Portfolio 1</button>
@@ -278,9 +288,20 @@ function renderToolbar() {
 }
 
 function renderNav() {
-  $$('#nav-tabs a').forEach(a => a.classList.toggle('active', a.dataset.view === S.view));
+  const fi = isFi();
+  // the fixed income model has its own tabs: no single stocks, factor
+  //     research or stress test yet, and a Fixed Income tab
+  if (fi && S.view !== 'portfolio') S.view = 'portfolio';
+  if (fi && S.sub === 'stress') S.sub = 'portfolio';
+  if (!fi && S.sub === 'fi') S.sub = 'portfolio';
+  $$('#nav-tabs a').forEach(a => {
+    a.classList.toggle('active', a.dataset.view === S.view);
+    a.classList.toggle('hidden', fi && a.dataset.view !== 'portfolio'); });
   $('#subviews').classList.toggle('hidden', S.view !== 'portfolio');
-  $$('#subviews a').forEach(a => a.classList.toggle('active', a.dataset.sub === S.sub));
+  $$('#subviews a').forEach(a => {
+    a.classList.toggle('active', a.dataset.sub === S.sub);
+    a.classList.toggle('hidden', (a.dataset.sub === 'fi' && !fi) || (a.dataset.sub === 'stress' && fi)); });
+  $('.search').classList.toggle('hidden', fi);
   $('#toolbar').classList.toggle('hidden', S.view !== 'portfolio');
 }
 
@@ -290,6 +311,7 @@ function renderMain() {
   S.charts.forEach(c => c.destroy && c.destroy()); S.charts = [];
   Object.values(S.live || {}).forEach(c => c.destroy && c.destroy()); S.live = {};
   const main = $('#main');
+  if (isFi()) return FI.renderMain(main);
   if (S.view === 'stock') return renderStock(main);
   if (S.view === 'factors') return renderFactors(main);
   if (!S.book.length) {
@@ -666,17 +688,93 @@ function drawStressDetail() {
       <td class="n">${nf(r.contribution, 2)}%</td></tr>`).join('')}</tbody></table>`;
 }
 
-/* ---------- correlation */
+/* ---------- correlation and covariance: of the investments (risk entities
+   for the fixed income model) or of all the factors */
+const fmtCov = v => v == null ? '' : Math.abs(v) >= 100 ? nf(v, 0) : Math.abs(v) >= 1 ? nf(v, 1) : nf(v, 3);
+
+function b64Floats(text) {
+  const bin = atob(text), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Float32Array(bytes.buffer);
+}
+
+async function loadMatrix() {
+  const key = S.model + '|' + S.date;
+  if (S.fm && S.fm.key === key || S.fmLoading === key) return;
+  S.fmLoading = key;
+  try {
+    const out = await api(`/api/factor_matrix?model=${encodeURIComponent(S.model)}&date=${S.date}`);
+    const d = out.json.data;
+    S.fm = { key, names: d.names, types: d.types, n: d.n, cov: b64Floats(d.cov) };
+    report('Factor covariance', out.json.info, out.ms);
+  } catch (e) { S.fm = { key, error: e.message }; }
+  S.fmLoading = null;
+  if (S.view === 'portfolio' && S.sub === 'corr' && S.cview === 'factors') renderMain();
+}
+
+/* the picked factors of the matrix: labels, groups, and their covariance */
+function pickFactors() {
+  const fm = S.fm, held = new Set(isFi() ? (S.fi.data ? S.fi.data.factors.map(f => f.factor) : []) :
+    (S.data ? S.data.factors.map(f => f.name) : []));
+  let idx = fm.names.map((_, i) => i);
+  let filter = S.cfilter;
+  if (filter === 'held' && !held.size) filter = 'all';
+  if (filter === 'held') idx = idx.filter(i => held.has(fm.names[i]));
+  else if (filter !== 'all') idx = idx.filter(i => fm.types[i] === filter);
+  const n = idx.length, cov = new Float32Array(n * n);
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) cov[a * n + b] = fm.cov[idx[a] * fm.n + idx[b]];
+  return { filter, labels: idx.map(i => fm.names[i]), groups: idx.map(i => fm.types[i]), cov, held: held.size };
+}
+
 function renderCorr(main) {
-  if (!S.corr) { main.innerHTML = '<div class="empty">Calculating correlations...</div>'; return; }
-  const c = S.corr, n = c.tickers.length;
-  const colour = v => v >= 0 ? `rgba(31,138,60,${0.08 + 0.92 * v})` : `rgba(176,42,42,${0.08 + 0.92 * -v})`;
-  main.innerHTML = `<div class="panel" style="height:100%"><h3>Correlation <span class="chip">Long/Short</span>
-    <span class="chip">${c.shown} of ${c.total} positions, largest by value</span>
-    <span class="dim" style="font-weight:400">Predicted asset correlations from the model, factor and specific</span></h3>
-    <div class="body"><table class="t heat"><thead><tr><th></th>${c.tickers.map(t => `<th>${esc(t)}</th>`).join('')}</tr></thead><tbody>
-    ${c.matrix.map((row, i) => `<tr><th class="rowh">${esc(c.tickers[i])}</th>${row.map((v, j) => i === j ? '<td style="background:#000"></td>' :
-      `<td style="background:${colour(v)}" title="${esc(c.tickers[i])} / ${esc(c.tickers[j])}">${nf(v, 2)}</td>`).join('')}</tr>`).join('')}
+  const fi = isFi(), c = fi ? S.fi.corr : S.corr, kind = S.ckind;
+  const inv = fi ? 'Risk Entities' : 'Investments';
+  const controls = `<div class="ctrl">
+    <span class="seg"><button data-cview="assets" class="${S.cview === 'assets' ? 'active' : ''}">${inv}</button>
+      <button data-cview="factors" class="${S.cview === 'factors' ? 'active' : ''}">Factors</button></span>
+    <span class="seg"><button data-ckind="corr" class="${kind === 'corr' ? 'active' : ''}">Correlation</button>
+      <button data-ckind="cov" class="${kind === 'cov' ? 'active' : ''}">Covariance</button></span>`;
+  const title = kind === 'cov' ? 'Covariance' : 'Correlation';
+  const unit = 'annualized %&sup2;';
+
+  if (S.cview === 'factors') {
+    if (!S.fm || S.fm.key !== S.model + '|' + S.date) {
+      main.innerHTML = `<div class="panel" style="height:100%"><h3>${title} <span class="chip">Factors</span></h3>
+        ${controls}</div><div class="empty">Reading the factor covariance...</div></div>`;
+      loadMatrix(); return;
+    }
+    if (S.fm.error) { main.innerHTML = `<div class="empty">${esc(S.fm.error)}</div>`; return; }
+    const p = pickFactors();
+    const types = [...new Set(S.fm.types)];
+    main.innerHTML = `<div class="panel" style="height:100%"><h3>${title} <span class="chip">${p.labels.length} of ${S.fm.n} factors</span>
+      <span class="dim" style="font-weight:400">The model's factor covariance${kind === 'cov' ? ', ' + unit : ''}; hover a cell for the pair</span></h3>
+      ${controls}<select id="cfilter"><option value="held" ${p.filter === 'held' ? 'selected' : ''}>Factors held in the book</option>
+        <option value="all" ${p.filter === 'all' ? 'selected' : ''}>All factors</option>
+        ${types.map(t => `<option value="${esc(t)}" ${p.filter === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+      <div class="body" id="fmap"></div></div>`;
+    keep('fmap', Charts.heatmap($('#fmap'), { labels: p.labels, groups: p.groups, cov: p.cov, kind, fmtCov }));
+    return;
+  }
+
+  if (!c) {
+    main.innerHTML = `<div class="panel" style="height:100%"><h3>${title} <span class="chip">${inv}</span></h3>${controls}</div>
+      <div class="empty">Calculating correlations...</div></div>`; return;
+  }
+  const labels = c.labels || c.tickers, n = labels.length;
+  const vert = labels.some(t => t.length > 7);
+  const big = Math.max(...c.cov.flat().map(Math.abs), 1e-12);
+  const colour = (v, i, j) => {
+    const t = kind === 'cov' ? Math.pow(Math.abs(c.cov[i][j]) / big, 0.35) : Math.abs(v);
+    return v >= 0 ? `rgba(31,138,60,${0.08 + 0.92 * t})` : `rgba(176,42,42,${0.08 + 0.92 * t})`; };
+  const cell = (i, j) => kind === 'cov' ? fmtCov(c.cov[i][j]) : nf(c.matrix[i][j], 2);
+  main.innerHTML = `<div class="panel" style="height:100%"><h3>${title} <span class="chip">${fi ? 'Overweight/Underweight' : 'Long/Short'}</span>
+    <span class="chip">${c.shown} of ${c.total} ${fi ? 'risk entities' : 'positions'}, largest by ${fi ? 'active weight' : 'value'}</span>
+    <span class="dim" style="font-weight:400">${fi ? 'Predicted correlations of risk entities from the model, factor and specific' :
+      'Predicted asset correlations from the model, factor and specific'}${kind === 'cov' ? ' (' + unit + ')' : ''}</span></h3>
+    ${controls}</div>
+    <div class="body"><table class="t heat"><thead><tr><th></th>${labels.map(t => `<th class="${vert ? 'vh' : ''}" title="${esc(t)}">${esc(t)}</th>`).join('')}</tr></thead><tbody>
+    ${c.matrix.map((row, i) => `<tr><th class="rowh" title="${esc(labels[i])}">${esc(labels[i].length > 36 ? labels[i].slice(0, 35) + '…' : labels[i])}</th>${row.map((v, j) => i === j && kind === 'corr' ? '<td style="background:#000"></td>' :
+      `<td style="background:${colour(v, i, j)}" title="${esc(labels[i])} / ${esc(labels[j])}: correlation ${nf(v, 2)}, covariance ${fmtCov(c.cov[i][j])}">${cell(i, j)}</td>`).join('')}</tr>`).join('')}
     </tbody></table></div></div>`;
 }
 
@@ -814,6 +912,11 @@ document.addEventListener('click', e => {
     S.side = !S.side; S.old = S.side ? JSON.parse(JSON.stringify(S.book)) : null;
     S.oldData = S.side ? S.data : null; render(); schedule(); return; }
   if (t.closest('#cache-btn')) return cacheModal();
+  const cv = t.closest('[data-cview]');
+  if (cv) { S.cview = cv.dataset.cview; renderMain(); return; }
+  const ck = t.closest('[data-ckind]');
+  if (ck) { S.ckind = ck.dataset.ckind; renderMain(); return; }
+  if (FI.click(t)) return;
   const nav = t.closest('#nav-tabs a');
   if (nav) { S.view = nav.dataset.view; render(); if (S.view === 'factors' && !S.fac) loadFactors(); return; }
   const sub = t.closest('#subviews a');
@@ -842,9 +945,14 @@ document.addEventListener('click', e => {
 
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'cfilter') { S.cfilter = t.value; renderMain(); return; }
+  if (FI.change(t)) return;
   if (t.id === 'model') { S.model = t.value; const m = S.models.find(x => x.model === S.model);
-    S.date = m ? m.latest : S.date; S.fac = null; S.stock = null; S.facSel = null; S.range = null; refresh(); render(); }
-  else if (t.id === 'date') { S.date = t.value; S.range = null; S.fac = null; refresh(); }
+    // stepping through the list with the keyboard fires one change per option,
+    // so wait until it stops before reloading and redrawing the whole screen
+    S.date = m ? m.latest : S.date; S.fac = null; S.stock = null; S.facSel = null; S.range = null;
+    S.fm = null; renderNav(); renderToolbar(); schedule(700); }
+  else if (t.id === 'date') { S.date = t.value; S.range = null; S.fac = null; schedule(); }
   else if (t.id === 'aum') { S.aum = parseFloat(t.value) || 1000; schedule(); }
   else if (t.id === 'groupby') { S.groupBy = t.value; persist(); renderTable(); if (S.perfMode === 'group') loadPerf(); }
   else if (t.id === 'addmetric' && t.value) { S.metrics.push(t.value); persist(); renderTable(); }
@@ -979,7 +1087,7 @@ async function start() {
     if (!S.date || S.date > m.latest) S.date = m.latest;
     setStatus('ok', `Connected, ${S.models.length} models`);
     render();
-    if (S.book.length) refresh();
+    if (isFi() ? S.fi.book.length : S.book.length) refresh();
   } catch (e) { setStatus('err', 'Could not reach the server: ' + e.message); }
 }
 start();
