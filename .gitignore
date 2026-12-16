@@ -5,3 +5,6 @@
 /relationships.md
 /semantic-layer-data-requirements.md
 /ax_risk_analytics-main/
+__pycache__/
+*.pyc
+risk_results.csv

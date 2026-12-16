@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AX Risk Terminal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <div class="nav">
+    <span class="logo">AX<span>/</span>Risk</span>
+    <select id="model" title="Risk model"></select>
+    <div class="search">
+      <input id="search" placeholder="Search ticker or company" autocomplete="off">
+      <div id="suggest" class="suggest hidden"></div>
+    </div>
+    <div class="spacer"></div>
+    <div class="tabs" id="nav-tabs">
+      <a data-view="portfolio" class="active">Portfolio</a>
+      <a data-view="stock">Single Stocks</a>
+      <a data-view="factors">Factor Research</a>
+    </div>
+    <div class="spacer"></div>
+    <div class="status">
+      <span class="dot" id="dot"></span><span id="status">Starting</span>
+      <button id="cache-btn" title="Everything calculated is kept in memory until the server stops">Cache</button>
+    </div>
+  </div>
+  <div class="views" id="subviews">
+    <a data-sub="portfolio" class="active">Portfolio View</a>
+    <a data-sub="stress">Stress Test</a>
+    <a data-sub="corr">Correlation</a>
+  </div>
+  <div class="toolbar" id="toolbar"></div>
+  <div class="main" id="main"></div>
+</div>
+<div id="modal-root"></div>
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
